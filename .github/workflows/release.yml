@@ -111,6 +111,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           EXODUS_DIR: ${{ steps.extract.outputs.exodus_dir }}
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq patchelf strace file
+
           # Locate desktop file shipped in the archive, or generate one
           DESKTOP_FILE="$(find "$EXODUS_DIR" -maxdepth 1 -type f -name '*.desktop' | head -n1)"
           if [ -z "$DESKTOP_FILE" ]; then
@@ -137,7 +140,7 @@ jobs:
             fi
           fi
 
-          SHARUN="https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/refs/heads/main/quick-sharun.sh"
+          SHARUN="https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/refs/heads/main/useful-tools/quick-sharun.sh"
           wget -q "$SHARUN" -O ./quick-sharun
           chmod +x ./quick-sharun
 
@@ -148,7 +151,6 @@ jobs:
           fi
 
           export OUTPATH=./dist
-          export OUTNAME="Exodus-${VERSION}-x86_64.AppImage"
           export DEPLOY_OPENGL=1
           export DEPLOY_VULKAN=1
           [ -n "$ICON_FILE" ] && export ICON="$ICON_FILE"
@@ -157,10 +159,15 @@ jobs:
           ./quick-sharun "$EXODUS_BIN"
           ./quick-sharun --make-appimage
 
-          APPIMAGE="./dist/Exodus-${VERSION}-x86_64.AppImage"
-          if [ ! -f "$APPIMAGE" ]; then
-            echo "quick-sharun did not produce ${APPIMAGE}" >&2
+          # quick-sharun names the AppImage after the AppDir/desktop file; rename it
+          BUILT="$(ls ./dist/*.AppImage 2>/dev/null | head -n1)"
+          if [ -z "$BUILT" ]; then
+            echo "quick-sharun did not produce an AppImage" >&2
             exit 1
+          fi
+          APPIMAGE="./dist/Exodus-${VERSION}-x86_64.AppImage"
+          if [ "$BUILT" != "$APPIMAGE" ]; then
+            mv "$BUILT" "$APPIMAGE"
           fi
           chmod +x "$APPIMAGE"
           sha256sum "$APPIMAGE" > "${APPIMAGE}.sha256"
