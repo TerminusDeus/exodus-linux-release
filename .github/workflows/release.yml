@@ -156,6 +156,9 @@ jobs:
           export DEPLOY_OPENGL=1
           export DEPLOY_VULKAN=1
           export MAIN_BIN=Exodus
+          # Ubuntu runner's libgallium drags in libLLVM (+100 MiB) which quick-sharun
+          # rejects; the debloated pkgforge mesa builds avoid the LLVM dependency.
+          export I_WANT_FAT_APPIMAGE=1
           [ -n "$ICON_FILE" ] && export ICON="$ICON_FILE"
           export DESKTOP="$DESKTOP_FILE"
 
