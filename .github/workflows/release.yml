@@ -193,7 +193,10 @@ jobs:
         run: |
           APPIMAGE="dist/Exodus-${VERSION}-x86_64.AppImage"
           ZIP="exodus-linux-x64-${VERSION}.zip"
-          sha256sum "$APPIMAGE" "$ZIP" > SHA256SUMS.txt
+          # Use bare filenames so users can run `sha256sum -c SHA256SUMS.txt` directly
+          (cd dist && sha256sum "Exodus-${VERSION}-x86_64.AppImage") > /tmp/appimage.sha256
+          sha256sum "$ZIP" > /tmp/zip.sha256
+          cat /tmp/appimage.sha256 /tmp/zip.sha256 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
