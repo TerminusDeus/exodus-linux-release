@@ -147,17 +147,20 @@ jobs:
             fi
           fi
 
+          # Electron needs its sibling resources (icudtl.dat, resources/app.asar,
+          # locales/*.pak, snapshot blobs, ...) next to the executable at runtime.
+          # Follow the AnyLinux electron packaging pattern: copy the whole app
+          # directory into AppDir/bin first, then let quick-sharun collect and
+          # wrap the ELFs. Data files stay in bin/ beside the executable.
+          mkdir -p AppDir/bin
+          cp -a "$EXODUS_DIR"/. AppDir/bin/
+          rm -f AppDir/bin/install-desktop-file.sh
+
           # quick-sharun derives MAIN_BIN from the desktop Exec= line; the shipped
           # desktop file uses `Exec=bash -c ...`, so set MAIN_BIN explicitly.
           SHARUN="https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/refs/heads/main/useful-tools/quick-sharun.sh"
           wget -q "$SHARUN" -O ./quick-sharun
           chmod +x ./quick-sharun
-
-          EXODUS_BIN="$(find "$EXODUS_DIR" -maxdepth 1 -type f -name Exodus -perm -u+x | head -n1)"
-          if [ -z "$EXODUS_BIN" ]; then
-            echo "Failed to locate Exodus binary in ${EXODUS_DIR}" >&2
-            exit 1
-          fi
 
           export OUTPATH=./dist
           export DEPLOY_OPENGL=1
@@ -169,7 +172,7 @@ jobs:
           [ -n "$ICON_FILE" ] && export ICON="$ICON_FILE"
           export DESKTOP="$DESKTOP_FILE"
 
-          ./quick-sharun "$EXODUS_BIN"
+          ./quick-sharun AppDir/bin/Exodus
           ./quick-sharun --make-appimage
 
           # quick-sharun names the AppImage after the AppDir/desktop file; rename it
