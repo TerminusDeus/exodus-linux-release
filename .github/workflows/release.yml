@@ -1,4 +1,4 @@
-name: Dezor Release
+name: Exodus Release
 
 on:
   workflow_dispatch:
@@ -14,19 +14,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Resolve latest Dezor version
+      - name: Resolve latest Exodus version
         id: version
         run: |
-          LATEST_VERSION=$(curl -fsSL "https://aur.archlinux.org/rpc/?v=5&type=info&arg[]=dezor" | jq -r '.results[0].Version' | cut -d'-' -f1)
-          if [ -z "$LATEST_VERSION" ] || [ "$LATEST_VERSION" = "null" ]; then
-            echo "Failed to resolve latest Dezor version" >&2
+          USER_AGENT='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/92.0.4515.159 Safari/537.36'
+          PAGE="$(curl -fsSL --user-agent "$USER_AGENT" "https://www.exodus.com/download/")" || {
+            echo "Failed to fetch https://www.exodus.com/download/" >&2
+            exit 1
+          }
+
+          ZIP_URL="$(grep -oP 'https://downloads\.exodus\.com/releases/exodus-linux-x64-[-.0-9]+\.zip' <<<"$PAGE" | head -n 1)"
+          if [ -z "$ZIP_URL" ]; then
+            echo "Failed to detect Exodus Linux download URL" >&2
             exit 1
           fi
-          DL="https://cdn.dezor.net/updates/net.dezor.browser/linux/Dezor-v${LATEST_VERSION}-x86_64.AppImage"
+
+          LATEST_VERSION="$(sed -E 's/.*exodus-linux-x64-(.*)\.zip/\1/' <<<"$ZIP_URL")"
+          if [ -z "$LATEST_VERSION" ]; then
+            echo "Failed to resolve Exodus version from ${ZIP_URL}" >&2
+            exit 1
+          fi
+
           echo "version=${LATEST_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "dl=${DL}" >> "$GITHUB_OUTPUT"
-          echo "Detected Dezor version: ${LATEST_VERSION}"
-          echo "Download URL: ${DL}"
+          echo "dl=${ZIP_URL}" >> "$GITHUB_OUTPUT"
+          echo "Detected Exodus version: ${LATEST_VERSION}"
+          echo "Download URL: ${ZIP_URL}"
 
       - name: Check if release already exists
         id: check-release
@@ -65,17 +77,104 @@ jobs:
           echo "dl_size=${dl_size}" >> "$GITHUB_OUTPUT"
           echo "HTTP ${http_code}, Content-Type: ${content_type}, Size: ${dl_size}"
 
-      - name: Download Dezor AppImage
+      - name: Download upstream archive
         if: steps.check-release.outputs.exists == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           DL: ${{ steps.version.outputs.dl }}
         run: |
-          ASSET="Dezor-${VERSION}-x86_64.AppImage"
-          curl -fL --retry 3 -o "$ASSET" "$DL"
-          chmod +x "$ASSET"
-          sha256sum "$ASSET" > "${ASSET}.sha256"
-          cat "${ASSET}.sha256"
+          ZIP="exodus-linux-x64-${VERSION}.zip"
+          curl -fL --retry 3 -o "$ZIP" "$DL"
+          sha256sum "$ZIP" > "${ZIP}.sha256"
+          cat "${ZIP}.sha256"
+
+      - name: Extract archive and locate Exodus assets
+        id: extract
+        if: steps.check-release.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ZIP="exodus-linux-x64-${VERSION}.zip"
+          mkdir -p exodus-extracted
+          unzip -q "$ZIP" -d exodus-extracted
+
+          EXODUS_DIR="$(find exodus-extracted -maxdepth 2 -type f -name Exodus -perm -u+x -printf '%h\n' | head -n1)"
+          if [ -z "$EXODUS_DIR" ]; then
+            echo "Failed to locate Exodus executable in extracted archive" >&2
+            exit 1
+          fi
+          echo "exodus_dir=${EXODUS_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Build AnyLinux AppImage (quick-sharun)
+        if: steps.check-release.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          EXODUS_DIR: ${{ steps.extract.outputs.exodus_dir }}
+        run: |
+          # Locate desktop file shipped in the archive, or generate one
+          DESKTOP_FILE="$(find "$EXODUS_DIR" -maxdepth 1 -type f -name '*.desktop' | head -n1)"
+          if [ -z "$DESKTOP_FILE" ]; then
+            DESKTOP_FILE="exodus.desktop"
+            printf '%s\n' \
+              '[Desktop Entry]' \
+              'Name=Exodus' \
+              'Comment=Exodus Wallet' \
+              'Exec=Exodus %U' \
+              'Terminal=false' \
+              'Type=Application' \
+              'Categories=Finance;Network;' \
+              'Icon=exodus' > "$DESKTOP_FILE"
+          fi
+
+          # Resolve icon: loose image files first, else largest embedded PNG in app.asar
+          ICON_FILE="$(find "$EXODUS_DIR" -maxdepth 2 -type f \( -name '*.png' -o -name '*.svg' -o -name '*.ico' \) -printf '%s %p\n' | sort -rn | head -n1 | cut -d' ' -f2-)"
+          if [ -z "$ICON_FILE" ]; then
+            ASAR="$(find "$EXODUS_DIR" -maxdepth 2 -type f -name '*.asar' | head -n1)"
+            if [ -n "$ASAR" ]; then
+              ICON_FILE="exodus-icon.png"
+              python3 scripts/extract-largest-png.py "$ASAR" "$ICON_FILE"
+              [ -s "$ICON_FILE" ] || ICON_FILE=""
+            fi
+          fi
+
+          SHARUN="https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/refs/heads/main/quick-sharun.sh"
+          wget -q "$SHARUN" -O ./quick-sharun
+          chmod +x ./quick-sharun
+
+          EXODUS_BIN="$(find "$EXODUS_DIR" -maxdepth 1 -type f -name Exodus -perm -u+x | head -n1)"
+          if [ -z "$EXODUS_BIN" ]; then
+            echo "Failed to locate Exodus binary in ${EXODUS_DIR}" >&2
+            exit 1
+          fi
+
+          export OUTPATH=./dist
+          export OUTNAME="Exodus-${VERSION}-x86_64.AppImage"
+          export DEPLOY_OPENGL=1
+          export DEPLOY_VULKAN=1
+          [ -n "$ICON_FILE" ] && export ICON="$ICON_FILE"
+          export DESKTOP="$DESKTOP_FILE"
+
+          ./quick-sharun "$EXODUS_BIN"
+          ./quick-sharun --make-appimage
+
+          APPIMAGE="./dist/Exodus-${VERSION}-x86_64.AppImage"
+          if [ ! -f "$APPIMAGE" ]; then
+            echo "quick-sharun did not produce ${APPIMAGE}" >&2
+            exit 1
+          fi
+          chmod +x "$APPIMAGE"
+          sha256sum "$APPIMAGE" > "${APPIMAGE}.sha256"
+          cat "${APPIMAGE}.sha256"
+
+      - name: Generate combined checksums
+        if: steps.check-release.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          APPIMAGE="dist/Exodus-${VERSION}-x86_64.AppImage"
+          ZIP="exodus-linux-x64-${VERSION}.zip"
+          sha256sum "$APPIMAGE" "$ZIP" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Create GitHub Release
         if: steps.check-release.outputs.exists == 'false'
@@ -84,20 +183,29 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           DL_SIZE: ${{ steps.verify.outputs.dl_size }}
         run: |
-          ASSET="Dezor-${VERSION}-x86_64.AppImage"
-          gh release create "v${VERSION}" "$ASSET" "${ASSET}.sha256" \
+          APPIMAGE="dist/Exodus-${VERSION}-x86_64.AppImage"
+          ZIP="exodus-linux-x64-${VERSION}.zip"
+          gh release create "v${VERSION}" \
+            "$APPIMAGE" "${APPIMAGE}.sha256" \
+            "$ZIP" "${ZIP}.sha256" \
+            SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Dezor ${VERSION}" \
+            --title "Exodus ${VERSION}" \
             --notes "$(cat <<EOF
-          Automated release of Dezor ${VERSION} for Linux (x86_64).
+          Automated release of Exodus ${VERSION} for Linux (x86_64).
 
           ## Downloads
-          - \`${ASSET}\` (${DL_SIZE})
-          - \`${ASSET}.sha256\`
+          - \`${APPIMAGE}\` (AnyLinux AppImage, ${DL_SIZE})
+          - \`${APPIMAGE}.sha256\`
+          - \`${ZIP}\` (original upstream archive)
+          - \`${ZIP}.sha256\`
+          - \`SHA256SUMS.txt\`
 
-          Verify the download:
+          The AppImage is built with [quick-sharun](https://github.com/pkgforge-dev/Anylinux-AppImages) and bundles its own runtime, so no host \`libfuse2\` or newer glibc is required.
+
+          Verify the downloads:
           \`\`\`bash
-          sha256sum -c ${ASSET}.sha256
+          sha256sum -c SHA256SUMS.txt
           \`\`\`
           EOF
           )"
